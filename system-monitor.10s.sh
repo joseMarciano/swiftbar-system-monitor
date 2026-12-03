@@ -5,6 +5,30 @@ export LC_ALL=C
 
 cpu='' used_kib='' total_kib=''
 
+read_mode() {
+  local file="$HOME/Library/Application Support/swiftbar-system-monitor/memory-mode"
+  if [ -r "$file" ] && [ "$(cat "$file")" = values ]; then
+    printf '%s\n' values
+  else
+    printf '%s\n' percent
+  fi
+}
+
+set_mode() {
+  case "${1-}" in percent|values) ;; *) return 2 ;; esac
+  local dir="$HOME/Library/Application Support/swiftbar-system-monitor" temp=''
+  if mkdir -p -m 700 "$dir" &&
+     temp=$(mktemp "$dir/.memory-mode.XXXXXX") &&
+     chmod 600 "$temp" &&
+     printf '%s\n' "$1" > "$temp" &&
+     mv -f "$temp" "$dir/memory-mode"; then
+    return 0
+  fi
+  if [ -n "$temp" ]; then rm -f "$temp"; fi
+  osascript -e 'display alert "System Monitor" message "Não foi possível salvar a preferência." as critical'
+  return 1
+}
+
 system_snapshot() {
   local snapshot bytes
   snapshot=$(top -l 2 -s 1 -n 0 2>/dev/null) || snapshot=''
@@ -37,8 +61,13 @@ render_summary() {
   local cpu_text='--' ram_text='--'
   if [ -n "$cpu" ]; then cpu_text="$cpu%"; fi
   if [ -n "$used_kib" ] && [ -n "$total_kib" ]; then
-    ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
-      'BEGIN { printf "%.0f%%", 100*used/total }')
+    if [ "$mode" = values ]; then
+      ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
+        'BEGIN { printf "%.1f/%.1f GiB", used/1048576, total/1048576 }')
+    else
+      ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
+        'BEGIN { printf "%.0f%%", 100*used/total }')
+    fi
   fi
   printf 'CPU %s · RAM %s\n---\n' "$cpu_text" "$ram_text"
   if [ "$cpu_text" = '--' ]; then printf '%s\n' 'CPU indisponível'; fi
@@ -94,7 +123,28 @@ render_processes() {
   render_rank ram
 }
 
+render_options() {
+  local plugin_path percent_checked='' values_checked=''
+  plugin_path=${SWIFTBAR_PLUGIN_PATH:-$0}
+  case "$plugin_path" in
+    /*) ;;
+    *) plugin_path=$(cd "$(dirname "$plugin_path")" && pwd -P)/$(basename "$plugin_path") ;;
+  esac
+  if [ "$mode" = percent ]; then percent_checked=' checked=true'
+  else values_checked=' checked=true'; fi
+  printf 'RAM em %% | bash="%s" param1=--set-memory-mode param2=percent terminal=false refresh=true%s\n' "$plugin_path" "$percent_checked"
+  printf 'RAM usada/total | bash="%s" param1=--set-memory-mode param2=values terminal=false refresh=true%s\n' "$plugin_path" "$values_checked"
+}
+
+if [ "${1-}" = '--set-memory-mode' ]; then
+  [ "$#" -eq 2 ] || exit 2
+  set_mode "$2"
+  exit $?
+fi
+[ "$#" -eq 0 ] || exit 2
+mode=$(read_mode)
 system_snapshot
 render_summary
 process_snapshot
 render_processes
+render_options

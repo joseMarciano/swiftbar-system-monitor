@@ -115,4 +115,53 @@ EOF
 output=$(run_plugin)
 assert_contains "$output" 'CPU 15% · RAM 92%'
 test "$(printf '%s\n' "$output" | grep -c '^indisponível$')" -eq 2
-printf '%s\n' 'system summary and process rankings: ok'
+
+cat > "$tmp/bin/ps" <<'EOF'
+#!/bin/bash
+printf '%s\n' '50 150.2 2048 /usr/bin/worker'
+EOF
+mode_file="$tmp/home/Library/Application Support/swiftbar-system-monitor/memory-mode"
+output=$(run_plugin)
+assert_contains "$output" 'RAM 92%'
+assert_contains "$output" 'RAM em % |'
+assert_contains "$output" 'checked=true'
+run_plugin --set-memory-mode values
+test "$(cat "$mode_file")" = values
+output=$(run_plugin)
+assert_contains "$output" 'RAM 7.4/8.0 GiB'
+assert_contains "$output" 'RAM usada/total |'
+run_plugin --set-memory-mode percent
+test "$(cat "$mode_file")" = percent
+output=$(run_plugin)
+assert_contains "$output" 'RAM 92%'
+
+printf '$(touch %s)\n' "$tmp/unsafe" > "$mode_file"
+output=$(run_plugin)
+test ! -e "$tmp/unsafe"
+assert_contains "$output" 'RAM 92%'
+printf '%s\n' 'values|bash=/bin/false' > "$mode_file"
+output=$(run_plugin)
+assert_contains "$output" 'RAM 92%'
+if run_plugin --set-memory-mode invalid >/dev/null 2>&1; then
+  echo 'invalid action accepted' >&2; exit 1
+fi
+test "$(cat "$mode_file")" = 'values|bash=/bin/false'
+
+cat > "$tmp/bin/mv" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+cat > "$tmp/bin/osascript" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" > "$HOME/dialog"
+EOF
+chmod +x "$tmp/bin/mv" "$tmp/bin/osascript"
+if run_plugin --set-memory-mode values >/dev/null 2>&1; then
+  echo 'failed preference write accepted' >&2; exit 1
+fi
+test "$(cat "$mode_file")" = 'values|bash=/bin/false'
+assert_contains "$(cat "$tmp/home/dialog")" 'Não foi possível salvar a preferência.'
+test -z "$(find "$(dirname "$mode_file")" -name '.memory-mode.*' -print)"
+output=$(SWIFTBAR_PLUGIN_PATH='/Users/me/SwiftBar Plugins/system-monitor.10s.sh' run_plugin)
+assert_contains "$output" 'bash="/Users/me/SwiftBar Plugins/system-monitor.10s.sh" param1=--set-memory-mode param2=values terminal=false refresh=true'
+printf '%s\n' 'system summary, process rankings and preferences: ok'
