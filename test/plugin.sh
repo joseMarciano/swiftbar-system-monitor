@@ -30,6 +30,18 @@ assert_contains "$output" $'CPU 15% · RAM 92%\n---'
 
 cat > "$tmp/bin/top" <<'EOF'
 #!/bin/bash
+printf '%s\n' 'Processes: 2 total' \
+  'CPU usage: 8.0% user, 7.0% sys, 85.0% idle' \
+  'PhysMem: 7570M used (1530M wired), 66M unused.' \
+  'Processes: 2 total' \
+  'CPU usage: 2.0% user, 3.0% sys, 95.0% idle'
+EOF
+output=$(run_plugin)
+assert_contains "$output" 'CPU 5% · RAM --'
+assert_contains "$output" 'RAM indisponível'
+
+cat > "$tmp/bin/top" <<'EOF'
+#!/bin/bash
 printf '%s\n' 'CPU usage: 8.0% user, 7.0% sys, 85.0% idle' \
   'PhysMem: 7570M used (1530M wired), 66M unused.' 'CPU usage: invalid' \
   'PhysMem: 7570M used (1530M wired), 66M unused.'
@@ -128,7 +140,7 @@ assert_contains "$output" 'checked=true'
 run_plugin --set-memory-mode values
 test "$(cat "$mode_file")" = values
 output=$(run_plugin)
-assert_contains "$output" 'RAM 7.4/8.0 GiB'
+assert_contains "$output" 'RAM 7,4/8,0 GiB'
 assert_contains "$output" 'RAM usada/total |'
 run_plugin --set-memory-mode percent
 test "$(cat "$mode_file")" = percent

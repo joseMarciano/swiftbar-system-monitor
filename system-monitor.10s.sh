@@ -32,6 +32,9 @@ set_mode() {
 system_snapshot() {
   local snapshot bytes
   snapshot=$(top -l 2 -s 1 -n 0 2>/dev/null) || snapshot=''
+  snapshot=$(printf '%s\n' "$snapshot" | awk '/^Processes: / { sample="" } {
+    sample=sample $0 ORS
+  } END { printf "%s", sample }')
   cpu=$(printf '%s\n' "$snapshot" | awk '/^CPU usage: / {
     value=""
     if (match($0, /[0-9]+([.][0-9]+)?% idle/)) {
@@ -64,6 +67,7 @@ render_summary() {
     if [ "$mode" = values ]; then
       ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
         'BEGIN { printf "%.1f/%.1f GiB", used/1048576, total/1048576 }')
+      ram_text=${ram_text//./,}
     else
       ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
         'BEGIN { printf "%.0f%%", 100*used/total }')
