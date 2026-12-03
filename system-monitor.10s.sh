@@ -45,5 +45,56 @@ render_summary() {
   if [ "$ram_text" = '--' ]; then printf '%s\n' 'RAM indisponível'; fi
 }
 
+process_snapshot() {
+  local raw
+  process_error=0
+  raw=$(ps -A -o pid= -o %cpu= -o rss= -o comm= 2>/dev/null) || {
+    process_error=1
+    processes=''
+    return
+  }
+  processes=$(printf '%s\n' "$raw" | awk '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+([.][0-9]+)?$/ && $3 ~ /^[0-9]+$/ {
+      pid=$1; cpu=$2; rss=$3
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+([.][0-9]+)?[[:space:]]+[0-9]+[[:space:]]*/, "")
+      sub(/^.*\//, "")
+      gsub(/[[:cntrl:]|]/, " ")
+      if ($0=="") $0="unknown"
+      printf "%s\t%s\t%s\t%s\n", pid, cpu, rss, $0
+    }')
+  [ -n "$processes" ] || process_error=1
+}
+
+rank_processes() {
+  local column="$1" tab
+  tab=$(printf '\t')
+  printf '%s\n' "$processes" |
+    sort -t "$tab" -k"$column,$column"nr -k1,1n | head -n 5
+}
+
+render_rank() {
+  local kind="$1" column pid percent rss name amount
+  case "$kind" in cpu) column=2 ;; ram) column=3 ;; esac
+  printf 'Top 5 %s\n' "$(printf '%s' "$kind" | tr '[:lower:]' '[:upper:]')"
+  if [ "$process_error" -ne 0 ]; then printf '%s\n' 'indisponível'; return; fi
+  rank_processes "$column" | while IFS="$(printf '\t')" read -r pid percent rss name; do
+    if [ "$kind" = cpu ]; then amount="$percent%"; else
+      amount=$(awk -v k="$rss" 'BEGIN {
+        if (k>=1048576) printf "%.1f GiB", k/1048576
+        else if (k>=1024) printf "%.0f MiB", k/1024
+        else printf "%.0f KiB", k
+      }')
+    fi
+    printf '%s (PID %s): %s\n' "$name" "$pid" "$amount"
+  done
+}
+
+render_processes() {
+  render_rank cpu
+  render_rank ram
+}
+
 system_snapshot
 render_summary
+process_snapshot
+render_processes
