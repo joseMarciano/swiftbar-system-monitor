@@ -1,9 +1,13 @@
 #!/bin/bash
 # <xbar.title>System Monitor</xbar.title>
 # <xbar.desc>CPU and RAM for the local Mac</xbar.desc>
+# <swiftbar.hideAbout>true</swiftbar.hideAbout>
+# <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
+# <swiftbar.hideLastUpdated>true</swiftbar.hideLastUpdated>
+# <swiftbar.hideSwiftBar>true</swiftbar.hideSwiftBar>
 export LC_ALL=C
 
-cpu='' used_kib='' total_kib=''
+cpu='' used_kib='' available_kib='' total_kib='' pressure=''
 
 read_mode() {
   local file="$HOME/Library/Application Support/swiftbar-system-monitor/memory-mode"
@@ -30,7 +34,7 @@ set_mode() {
 }
 
 system_snapshot() {
-  local snapshot bytes
+  local snapshot bytes stats
   snapshot=$(top -l 2 -s 1 -n 0 2>/dev/null) || snapshot=''
   snapshot=$(printf '%s\n' "$snapshot" | awk '/^Processes: / { sample="" } {
     sample=sample $0 ORS
@@ -42,40 +46,68 @@ system_snapshot() {
       if (idle>=0 && idle<=100) value=sprintf("%.0f", 100-idle)
     }
   } END { if (value!="") print value }')
-  used_kib=$(printf '%s\n' "$snapshot" | awk '
-    $1=="PhysMem:" {
-      value=""
-      if ($3=="used" && $2 ~ /^[0-9]+([.][0-9]+)?[KMG]$/) {
-        unit=substr($2,length($2)); size=substr($2,1,length($2)-1)+0
-        scale=(unit=="G" ? 1048576 : unit=="M" ? 1024 : 1)
-        value=sprintf("%.0f",size*scale)
-      }
-    } END { if (value!="") print value }')
+  stats=$(vm_stat 2>/dev/null) || stats=''
+  available_kib=$(printf '%s\n' "$stats" | awk '
+    /page size of [0-9]+ bytes/ {
+      match($0, /page size of [0-9]+ bytes/)
+      page=substr($0, RSTART, RLENGTH)
+      sub(/^page size of /, "", page)
+      sub(/ bytes$/, "", page)
+    }
+    $1=="Pages" && $2=="free:" { free=$3; sub(/[.]$/, "", free) }
+    $1=="Pages" && $2=="purgeable:" { purgeable=$3; sub(/[.]$/, "", purgeable) }
+    $1=="File-backed" && $2=="pages:" { cached=$3; sub(/[.]$/, "", cached) }
+    END {
+      if (page ~ /^[0-9]+$/ && page>0 &&
+          free ~ /^[0-9]+$/ && purgeable ~ /^[0-9]+$/ &&
+          cached ~ /^[0-9]+$/)
+        printf "%.0f", (free+purgeable+cached)*page/1024
+    }')
   bytes=$(sysctl -n hw.memsize 2>/dev/null) || bytes=''
   case "$bytes" in
     ''|*[!0-9]*) ;;
     *) if [ "$bytes" -gt 0 ]; then total_kib=$((bytes / 1024)); fi ;;
   esac
-  if [ -n "$used_kib" ] && [ -n "$total_kib" ] &&
-     [ "$used_kib" -gt "$total_kib" ]; then used_kib=''; fi
+  if [ -n "$available_kib" ] && [ -n "$total_kib" ]; then
+    if [ "$available_kib" -le "$total_kib" ]; then
+      used_kib=$((total_kib - available_kib))
+    else
+      available_kib=''
+    fi
+  fi
+  pressure=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) || pressure=''
+  case "$pressure" in 1|2|4) ;; *) pressure='' ;; esac
 }
 
 render_summary() {
-  local cpu_text='--' ram_text='--'
+  local cpu_text='--' ram_text='--' ram_percent='' available_text='' color='#1B7755,#67D9A4'
   if [ -n "$cpu" ]; then cpu_text="$cpu%"; fi
   if [ -n "$used_kib" ] && [ -n "$total_kib" ]; then
+    ram_percent=$(awk -v used="$used_kib" -v total="$total_kib" \
+      'BEGIN { printf "%.0f", 100*used/total }')
     if [ "$mode" = values ]; then
       ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
         'BEGIN { printf "%.1f/%.1f GiB", used/1048576, total/1048576 }')
       ram_text=${ram_text//./,}
     else
-      ram_text=$(awk -v used="$used_kib" -v total="$total_kib" \
-        'BEGIN { printf "%.0f%%", 100*used/total }')
+      ram_text="$ram_percent%"
     fi
   fi
-  printf 'CPU %s · RAM %s\n---\n' "$cpu_text" "$ram_text"
-  if [ "$cpu_text" = '--' ]; then printf '%s\n' 'CPU indisponível'; fi
-  if [ "$ram_text" = '--' ]; then printf '%s\n' 'RAM indisponível'; fi
+  if [ -z "$cpu" ] && { [ -z "$ram_percent" ] || [ -z "$pressure" ]; }; then
+    color='#475569,#CBD5E1'
+  elif [ "${cpu:-0}" -ge 85 ] || { [ -n "$ram_percent" ] && [ "$pressure" = 4 ]; }; then
+    color='#B42332,#FF7A82'
+  elif [ "${cpu:-0}" -ge 60 ] || { [ -n "$ram_percent" ] && [ "$pressure" = 2 ]; }; then
+    color='#9A5E00,#FFD166'
+  fi
+  printf 'CPU %s · RAM %s | color=%s\n---\n' "$cpu_text" "$ram_text" "$color"
+  if [ "$cpu_text" = '--' ]; then printf '%s\n' 'CPU indisponível | color=#1F2937,#F1F5F9'; fi
+  if [ "$ram_text" = '--' ]; then printf '%s\n' 'RAM indisponível | color=#1F2937,#F1F5F9'; fi
+  if [ -n "$available_kib" ] && [ -n "$total_kib" ]; then
+    available_text=$(awk -v free="$available_kib" 'BEGIN { printf "%.1f GiB", free/1048576 }')
+    available_text=${available_text//./,}
+    printf 'RAM disponível: %s | color=#1F2937,#F1F5F9\n' "$available_text"
+  fi
 }
 
 process_snapshot() {
@@ -108,8 +140,12 @@ rank_processes() {
 render_rank() {
   local kind="$1" column pid percent rss name amount
   case "$kind" in cpu) column=2 ;; ram) column=3 ;; esac
-  printf 'Top 5 %s\n' "$(printf '%s' "$kind" | tr '[:lower:]' '[:upper:]')"
-  if [ "$process_error" -ne 0 ]; then printf '%s\n' 'indisponível'; return; fi
+  if [ "$kind" = cpu ]; then
+    printf '%s\n' 'Top 5 CPU | color=#1B6EA8,#83C8FF'
+  else
+    printf '%s\n' 'Top 5 RAM | color=#6847A4,#CBB5FF'
+  fi
+  if [ "$process_error" -ne 0 ]; then printf '%s\n' 'indisponível | color=#1F2937,#F1F5F9'; return; fi
   rank_processes "$column" | while IFS="$(printf '\t')" read -r pid percent rss name; do
     if [ "$kind" = cpu ]; then amount="$percent%"; else
       amount=$(awk -v k="$rss" 'BEGIN {
@@ -118,12 +154,13 @@ render_rank() {
         else printf "%.0f KiB", k
       }')
     fi
-    printf '%s (PID %s): %s\n' "$name" "$pid" "$amount"
+    printf '%s (PID %s): %s | color=#1F2937,#F1F5F9\n' "$name" "$pid" "$amount"
   done
 }
 
 render_processes() {
   render_rank cpu
+  printf '%s\n' '---'
   render_rank ram
 }
 
@@ -151,4 +188,5 @@ system_snapshot
 render_summary
 process_snapshot
 render_processes
+printf '%s\n' '---'
 render_options
